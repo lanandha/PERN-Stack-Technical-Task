@@ -18,20 +18,11 @@ const createProperty = async (req, res) => {
             res.status(400).json({ error: "All properties fields are required" });
             return;
         }
-        const [newProperty] = await (0, db_1.default)("properties")
-            .insert({
-            owner_id: ownerId,
-            title,
-            description,
-            city,
-            location,
-            price: Number(price),
-            type,
-            bedrooms: Number(bedrooms),
-            images: JSON.stringify(images || []),
-        })
-            .returning("*");
-        res.status(201).json({ message: "Property listed successfully", property: newProperty });
+        // Insert using raw SQL
+        const { rows } = await db_1.default.raw(`INSERT INTO properties (owner_id, title, description, city, location, price, type, bedrooms, images, created_at, updated_at) 
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW()) 
+       RETURNING *`, [ownerId, title, description, city, location, Number(price), type, Number(bedrooms), JSON.stringify(images || [])]);
+        res.status(201).json({ message: "Property listed successfully", property: rows[0] });
     }
     catch (error) {
         console.error("Create Property Error:", error);
@@ -45,7 +36,9 @@ const updateProperty = async (req, res) => {
         const { id } = req.params;
         const { title, description, city, location, price, type, bedrooms, images } = req.body;
         const ownerId = req.user?.id;
-        const property = await (0, db_1.default)("properties").where({ id }).first();
+        // Fetch property using raw SQL
+        const { rows: properties } = await db_1.default.raw("SELECT * FROM properties WHERE id = ? LIMIT 1", [id]);
+        const property = properties[0];
         if (!property) {
             res.status(404).json({ error: "Property not found" });
             return;
@@ -54,29 +47,22 @@ const updateProperty = async (req, res) => {
             res.status(403).json({ error: "Forbidden: You do not own this property listing" });
             return;
         }
-        const updatedData = {};
-        if (title)
-            updatedData.title = title;
-        if (description)
-            updatedData.description = description;
-        if (city)
-            updatedData.city = city;
-        if (location)
-            updatedData.location = location;
-        if (price !== undefined)
-            updatedData.price = Number(price);
-        if (type)
-            updatedData.type = type;
-        if (bedrooms !== undefined)
-            updatedData.bedrooms = Number(bedrooms);
-        if (images)
-            updatedData.images = JSON.stringify(images);
-        updatedData.updated_at = db_1.default.fn.now();
-        const [updatedProperty] = await (0, db_1.default)("properties")
-            .where({ id })
-            .update(updatedData)
-            .returning("*");
-        res.json({ message: "Property updated successfully", property: updatedProperty });
+        // Update using raw SQL
+        const { rows: updatedProperties } = await db_1.default.raw(`UPDATE properties 
+       SET title = ?, description = ?, city = ?, location = ?, price = ?, type = ?, bedrooms = ?, images = ?, updated_at = NOW() 
+       WHERE id = ? 
+       RETURNING *`, [
+            title || property.title,
+            description || property.description,
+            city || property.city,
+            location || property.location,
+            price !== undefined ? Number(price) : property.price,
+            type || property.type,
+            bedrooms !== undefined ? Number(bedrooms) : property.bedrooms,
+            images ? JSON.stringify(images) : (typeof property.images === "string" ? property.images : JSON.stringify(property.images)),
+            id,
+        ]);
+        res.json({ message: "Property updated successfully", property: updatedProperties[0] });
     }
     catch (error) {
         console.error("Update Property Error:", error);
@@ -89,7 +75,9 @@ const deleteProperty = async (req, res) => {
     try {
         const { id } = req.params;
         const ownerId = req.user?.id;
-        const property = await (0, db_1.default)("properties").where({ id }).first();
+        // Fetch property using raw SQL
+        const { rows: properties } = await db_1.default.raw("SELECT * FROM properties WHERE id = ? LIMIT 1", [id]);
+        const property = properties[0];
         if (!property) {
             res.status(404).json({ error: "Property not found" });
             return;
@@ -98,7 +86,8 @@ const deleteProperty = async (req, res) => {
             res.status(403).json({ error: "Forbidden: You do not own this property listing" });
             return;
         }
-        await (0, db_1.default)("properties").where({ id }).del();
+        // Delete using raw SQL
+        await db_1.default.raw("DELETE FROM properties WHERE id = ?", [id]);
         res.json({ message: "Property listing deleted successfully" });
     }
     catch (error) {
@@ -107,56 +96,69 @@ const deleteProperty = async (req, res) => {
     }
 };
 exports.deleteProperty = deleteProperty;
-// 4. View All Properties (with search, filtering, sorting, pagination)
+// 4. View All Properties (with search, filtering, sorting, pagination using Raw SQL)
 const getAllProperties = async (req, res) => {
     try {
         const { search, city, minPrice, maxPrice, type, bedrooms, sortBy = "created_at", order = "desc", page = "1", limit = "10", } = req.query;
-        const query = (0, db_1.default)("properties");
-        // Search by city/location
+        let querySql = "SELECT * FROM properties WHERE 1=1";
+        let countSql = "SELECT COUNT(id) AS count FROM properties WHERE 1=1";
+        const params = [];
+        // Search by city/location/title
         if (search) {
-            query.where((builder) => {
-                builder.whereILike("city", `%${search}%`)
-                    .orWhereILike("location", `%${search}%`)
-                    .orWhereILike("title", `%${search}%`);
-            });
+            const searchPattern = `%${search}%`;
+            querySql += " AND (city ILIKE ? OR location ILIKE ? OR title ILIKE ?)";
+            countSql += " AND (city ILIKE ? OR location ILIKE ? OR title ILIKE ?)";
+            params.push(searchPattern, searchPattern, searchPattern);
         }
         if (city) {
-            query.whereILike("city", `%${city}%`);
+            querySql += " AND city ILIKE ?";
+            countSql += " AND city ILIKE ?";
+            params.push(`%${city}%`);
         }
         // Filter by budget
         if (minPrice) {
-            query.where("price", ">=", Number(minPrice));
+            querySql += " AND price >= ?";
+            countSql += " AND price >= ?";
+            params.push(Number(minPrice));
         }
         if (maxPrice) {
-            query.where("price", "<=", Number(maxPrice));
+            querySql += " AND price <= ?";
+            countSql += " AND price <= ?";
+            params.push(Number(maxPrice));
         }
         // Filter by property type
         if (type) {
-            query.whereILike("type", type);
+            querySql += " AND type ILIKE ?";
+            countSql += " AND type ILIKE ?";
+            params.push(type);
         }
         // Filter by bedrooms
         if (bedrooms) {
-            query.where("bedrooms", Number(bedrooms));
+            querySql += " AND bedrooms = ?";
+            countSql += " AND bedrooms = ?";
+            params.push(Number(bedrooms));
         }
-        // Clone query for total count (for pagination)
-        const countQuery = query.clone();
-        const [{ count }] = await countQuery.count("id as count");
-        // Sorting
+        // Run Count Query
+        const { rows: countResult } = await db_1.default.raw(countSql, params);
+        const totalCount = Number(countResult[0]?.count || 0);
+        // Sorting (Safe parameter injection via Whitelist validation)
         const validSortFields = ["price", "created_at", "bedrooms"];
         const sortField = validSortFields.includes(sortBy) ? sortBy : "created_at";
-        const sortOrder = order.toLowerCase() === "asc" ? "asc" : "desc";
-        query.orderBy(sortField, sortOrder);
+        const sortOrder = order.toLowerCase() === "asc" ? "ASC" : "DESC";
+        querySql += ` ORDER BY ${sortField} ${sortOrder}`;
         // Pagination
         const pageNum = Math.max(1, Number(page));
         const limitNum = Math.max(1, Number(limit));
         const offsetNum = (pageNum - 1) * limitNum;
-        query.limit(limitNum).offset(offsetNum);
-        const properties = await query.select("*");
+        querySql += " LIMIT ? OFFSET ?";
+        const queryParams = [...params, limitNum, offsetNum];
+        // Run Select Query
+        const { rows: properties } = await db_1.default.raw(querySql, queryParams);
         res.json({
-            total: Number(count),
+            total: totalCount,
             page: pageNum,
             limit: limitNum,
-            totalPages: Math.ceil(Number(count) / limitNum),
+            totalPages: Math.ceil(totalCount / limitNum),
             properties,
         });
     }
@@ -170,13 +172,16 @@ exports.getAllProperties = getAllProperties;
 const getPropertyById = async (req, res) => {
     try {
         const { id } = req.params;
-        const property = await (0, db_1.default)("properties").where({ id }).first();
+        // Fetch property using raw SQL
+        const { rows: properties } = await db_1.default.raw("SELECT * FROM properties WHERE id = ? LIMIT 1", [id]);
+        const property = properties[0];
         if (!property) {
             res.status(404).json({ error: "Property not found" });
             return;
         }
-        // Fetch owner details
-        const owner = await (0, db_1.default)("users").where({ id: property.owner_id }).select("id", "name", "email").first();
+        // Fetch owner details using raw SQL
+        const { rows: owners } = await db_1.default.raw("SELECT id, name, email FROM users WHERE id = ? LIMIT 1", [property.owner_id]);
+        const owner = owners[0];
         res.json({ ...property, owner });
     }
     catch (error) {
@@ -190,21 +195,20 @@ exports.getPropertyById = getPropertyById;
 const getSimilarProperties = async (req, res) => {
     try {
         const { id } = req.params;
-        const property = await (0, db_1.default)("properties").where({ id }).first();
+        // Fetch property using raw SQL
+        const { rows: properties } = await db_1.default.raw("SELECT * FROM properties WHERE id = ? LIMIT 1", [id]);
+        const property = properties[0];
         if (!property) {
             res.status(404).json({ error: "Property not found" });
             return;
         }
         const minPrice = property.price * 0.75;
         const maxPrice = property.price * 1.25;
-        const similar = await (0, db_1.default)("properties")
-            .whereNot("id", id)
-            .andWhere((builder) => {
-            builder.whereILike("city", property.city)
-                .orWhere("type", property.type)
-                .orWhereBetween("price", [minPrice, maxPrice]);
-        })
-            .limit(5);
+        // Query similar properties using raw SQL
+        const { rows: similar } = await db_1.default.raw(`SELECT * FROM properties 
+       WHERE id != ? 
+         AND (city ILIKE ? OR type = ? OR price BETWEEN ? AND ?) 
+       LIMIT 5`, [id, property.city, property.type, minPrice, maxPrice]);
         res.json(similar);
     }
     catch (error) {

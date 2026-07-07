@@ -18,8 +18,13 @@ export const createInquiry = async (req: AuthenticatedRequest, res: Response): P
       return;
     }
 
-    // Check if property exists
-    const property = await db("properties").where({ id: propertyId }).first();
+    // Check if property exists using raw SQL
+    const { rows: properties } = await db.raw(
+      "SELECT * FROM properties WHERE id = ? LIMIT 1",
+      [propertyId]
+    );
+    const property = properties[0];
+
     if (!property) {
       res.status(404).json({ error: "Property listing not found" });
       return;
@@ -31,42 +36,46 @@ export const createInquiry = async (req: AuthenticatedRequest, res: Response): P
       return;
     }
 
-    // Check for duplicate inquiries in the last 2 hours
+    // Check for duplicate inquiries in the last 2 hours using raw SQL
     const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
-    const duplicate = await db("inquiries")
-      .where({ property_id: propertyId, user_id: userId })
-      .andWhere("created_at", ">=", twoHoursAgo)
-      .first();
+    const { rows: duplicates } = await db.raw(
+      `SELECT * FROM inquiries 
+       WHERE property_id = ? 
+         AND user_id = ? 
+         AND created_at >= ? 
+       LIMIT 1`,
+      [propertyId, userId, twoHoursAgo]
+    );
+    const duplicate = duplicates[0];
 
     if (duplicate) {
       res.status(429).json({ error: "You have already submitted an inquiry for this property recently. Please wait." });
       return;
     }
 
-    // Rate limiting: Prevent spam submissions (Max 5 inquiries per user in the last 10 minutes)
+    // Rate limiting: Prevent spam submissions (Max 5 inquiries per user in the last 10 minutes) using raw SQL
     const tenMinutesAgo = new Date(Date.now() - 10 * 60 * 1000);
-    const recentInquiriesCount = await db("inquiries")
-      .where({ user_id: userId })
-      .andWhere("created_at", ">=", tenMinutesAgo)
-      .count("id as count")
-      .first();
+    const { rows: recentCounts } = await db.raw(
+      `SELECT COUNT(id) AS count FROM inquiries 
+       WHERE user_id = ? 
+         AND created_at >= ?`,
+      [userId, tenMinutesAgo]
+    );
 
-    const count = Number(recentInquiriesCount?.count || 0);
+    const count = Number(recentCounts[0]?.count || 0);
     if (count >= 5) {
       res.status(429).json({ error: "Too many requests. You have reached the maximum of 5 inquiries in 10 minutes." });
       return;
     }
 
-    const [newInquiry] = await db("inquiries")
-      .insert({
-        property_id: propertyId,
-        user_id: userId,
-        name,
-        email,
-        phone,
-        message,
-      })
-      .returning("*");
+    // Insert inquiry using raw SQL
+    const { rows: inserted } = await db.raw(
+      `INSERT INTO inquiries (property_id, user_id, name, email, phone, message, created_at) 
+       VALUES (?, ?, ?, ?, ?, ?, NOW()) 
+       RETURNING *`,
+      [propertyId, userId, name, email, phone, message]
+    );
+    const newInquiry = inserted[0];
 
     res.status(201).json({ message: "Inquiry submitted successfully", inquiry: newInquiry });
   } catch (error) {
@@ -84,21 +93,23 @@ export const getMyPropertyInquiries = async (req: AuthenticatedRequest, res: Pro
       return;
     }
 
-    // Find all inquiries on properties owned by the current user
-    const inquiries = await db("inquiries")
-      .join("properties", "inquiries.property_id", "properties.id")
-      .where("properties.owner_id", ownerId)
-      .select(
-        "inquiries.id",
-        "inquiries.property_id",
-        "properties.title as property_title",
-        "inquiries.name as lead_name",
-        "inquiries.email as lead_email",
-        "inquiries.phone as lead_phone",
-        "inquiries.message as lead_message",
-        "inquiries.created_at"
-      )
-      .orderBy("inquiries.created_at", "desc");
+    // Find all inquiries on properties owned by the current user using raw SQL join query
+    const { rows: inquiries } = await db.raw(
+      `SELECT 
+         inquiries.id, 
+         inquiries.property_id, 
+         properties.title AS property_title, 
+         inquiries.name AS lead_name, 
+         inquiries.email AS lead_email, 
+         inquiries.phone AS lead_phone, 
+         inquiries.message AS lead_message, 
+         inquiries.created_at 
+       FROM inquiries 
+       INNER JOIN properties ON inquiries.property_id = properties.id 
+       WHERE properties.owner_id = ? 
+       ORDER BY inquiries.created_at DESC`,
+      [ownerId]
+    );
 
     res.json(inquiries);
   } catch (error) {

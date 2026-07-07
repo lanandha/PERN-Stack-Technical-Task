@@ -48,20 +48,16 @@ const registerUser = async (req, res) => {
             res.status(400).json({ error: "Name, email, and password are required" });
             return;
         }
-        // Check if email already exists
-        const existingUser = await (0, db_1.default)("users").where({ email }).first();
-        if (existingUser) {
+        // Check if email already exists using raw SQL
+        const { rows: existingUsers } = await db_1.default.raw("SELECT * FROM users WHERE email = ? LIMIT 1", [email]);
+        if (existingUsers.length > 0) {
             res.status(409).json({ error: "Email is already registered" });
             return;
         }
         const hashedPassword = await bcrypt.hash(password, 10);
-        const [newUser] = await (0, db_1.default)("users")
-            .insert({
-            name,
-            email,
-            password: hashedPassword,
-        })
-            .returning(["id", "name", "email", "created_at"]);
+        // Insert user using raw SQL
+        const { rows: insertedUsers } = await db_1.default.raw("INSERT INTO users (name, email, password) VALUES (?, ?, ?) RETURNING id, name, email, created_at", [name, email, hashedPassword]);
+        const newUser = insertedUsers[0];
         res.status(201).json({ message: "Registration successful", user: newUser });
     }
     catch (error) {
@@ -77,7 +73,9 @@ const loginUser = async (req, res) => {
             res.status(400).json({ error: "Email and password are required" });
             return;
         }
-        const user = await (0, db_1.default)("users").where({ email }).first();
+        // Fetch user using raw SQL
+        const { rows: matchedUsers } = await db_1.default.raw("SELECT * FROM users WHERE email = ? LIMIT 1", [email]);
+        const user = matchedUsers[0];
         if (!user) {
             res.status(401).json({ error: "Invalid credentials" });
             return;
