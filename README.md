@@ -63,6 +63,9 @@ npm install
 # Run database migrations
 npm run db:migrate
 
+# Run database seed
+npm run db:seed
+
 # Start development server
 npm run dev
 ```
